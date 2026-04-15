@@ -22,7 +22,6 @@ import { toast } from "sonner";
 import { match } from "ts-pattern";
 import z from "zod";
 import { type ConnectionStatus, useWebSocket } from "../hooks/use-websocket";
-import { useActorInspectorData } from "./hooks/use-actor-inspector-data";
 import type { ActorId } from "./queries";
 import { transformWorkflowHistory } from "./workflow/transform-workflow-history";
 import type { WorkflowHistory } from "./workflow/workflow-types";
@@ -171,7 +170,10 @@ function compareSemver(
 	return a.patch - b.patch;
 }
 
-function isVersionAtLeast(version: string | undefined, minVersion: string) {
+export function isVersionAtLeast(
+	version: string | undefined,
+	minVersion: string,
+) {
 	const parsed = parseSemver(version);
 	const minParsed = parseSemver(minVersion);
 	if (!parsed || !minParsed) {
@@ -629,7 +631,7 @@ export type ActorInspectorContext = ReturnType<
 	};
 };
 
-const ActorInspectorContext = createContext({} as ActorInspectorContext);
+export const ActorInspectorContext = createContext({} as ActorInspectorContext);
 
 export const useActorInspector = () => useContext(ActorInspectorContext);
 
@@ -667,9 +669,12 @@ export const ActorInspectorProvider = ({
 		},
 	);
 
-	const { isSuccess: isActorDataSuccess } = useActorInspectorData(actorId);
-
-	const isInspectorAvailable = isActorMetadataSuccess && isActorDataSuccess;
+	// The provider is "available" as soon as the actor's metadata fetch
+	// resolves — that proves the credentials reach the actor and the
+	// inspector protocol version is known. No separate data-provider gate is
+	// needed; callers that need to fetch the inspector token before mounting
+	// this provider do so themselves.
+	const isInspectorAvailable = isActorMetadataSuccess;
 	const rivetkitVersion = actorMetadata?.version;
 	const inspectorProtocolVersion = useMemo(
 		() => getInspectorProtocolVersion(rivetkitVersion),

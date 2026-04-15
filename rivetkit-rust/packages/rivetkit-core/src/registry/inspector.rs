@@ -1,8 +1,25 @@
 use super::dispatch::*;
 use super::http::*;
 use super::*;
-use crate::error::{client_error_message, ProtocolError};
+use crate::error::{ProtocolError, client_error_message};
 use ::http;
+
+// Inspector-UI frontend bundle. Embedded at build time from
+// frontend/dist/inspector-ui/ via build.rs. Served from
+// /inspector/ui/<path> below; identical for every actor.
+//
+// In debug builds we additionally try reading from this filesystem path on
+// every request so iterating on the UI only requires
+// `vite build --config vite.inspector-ui.config.ts --watch` — no engine
+// rebuild. Release builds skip the filesystem entirely.
+#[cfg(not(target_arch = "wasm32"))]
+static INSPECTOR_UI_DIR: include_dir::Dir<'_> = include_dir::include_dir!("$OUT_DIR/inspector-ui");
+
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+const INSPECTOR_UI_DEV_DIR: &str = concat!(
+	env!("CARGO_MANIFEST_DIR"),
+	"/../../../frontend/dist/inspector-ui"
+);
 
 #[derive(rivet_error::RivetError, serde::Serialize)]
 #[error(
@@ -26,6 +43,18 @@ impl RegistryDispatcher {
 		if !url.path().starts_with("/inspector/") {
 			return Ok(None);
 		}
+
+		// Serve the inspector-UI bundle (HTML/JS/CSS) without auth: same
+		// static files for every actor, no actor data leaked. Auth still gates
+		// every data-bearing route below. Native only — wasm runtimes do not
+		// host actor inspector HTTP endpoints.
+		#[cfg(not(target_arch = "wasm32"))]
+		if request.method() == http::Method::GET {
+			if let Some(rel) = url.path().strip_prefix("/inspector/ui/") {
+				return Ok(Some(serve_inspector_ui_asset(rel)));
+			}
+		}
+
 		if self.handle_inspector_http_in_runtime {
 			return Ok(None);
 		}
@@ -346,9 +375,7 @@ impl RegistryDispatcher {
 	) -> Result<(bool, Option<Vec<u8>>)> {
 		let result = instance
 			.ctx
-			.internal_keep_awake(dispatch_workflow_history_through_task(
-				&instance.dispatch,
-			))
+			.internal_keep_awake(dispatch_workflow_history_through_task(&instance.dispatch))
 			.await
 			.context("load inspector workflow history");
 
@@ -770,4 +797,87 @@ pub(super) fn parse_u32_query_param(
 			&format!("Invalid query parameter `{key}`: {error}"),
 		)
 	})
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn serve_inspector_ui_asset(rel: &str) -> HttpResponse {
+	// Single-entry SPA: /inspector/ui/ serves index.html, every other
+	// path under that prefix is an asset relative to the bundle root.
+	let stripped = rel.trim_start_matches('/');
+	let candidate = if stripped.is_empty() || stripped.ends_with('/') {
+		format!("{stripped}index.html")
+	} else {
+		stripped.to_owned()
+	};
+
+	#[cfg(debug_assertions)]
+	if let Some(response) = read_inspector_ui_from_disk(&candidate) {
+		return response;
+	}
+
+	if let Some(file) = INSPECTOR_UI_DIR.get_file(&candidate) {
+		return inspector_ui_response(&candidate, file.contents().to_vec());
+	}
+
+	inspector_error_response(
+		StatusCode::NOT_FOUND,
+		"inspector",
+		"ui_asset_not_found",
+		"Inspector UI asset was not found in the embedded bundle",
+	)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+fn read_inspector_ui_from_disk(candidate: &str) -> Option<HttpResponse> {
+	use std::path::{Component, Path, PathBuf};
+
+	// Reject path-traversal attempts (.. / absolute paths) before touching FS.
+	let rel = Path::new(candidate);
+	if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+		return None;
+	}
+
+	let dev_dir = PathBuf::from(INSPECTOR_UI_DEV_DIR);
+	let absolute = dev_dir.join(rel);
+	let bytes = std::fs::read(&absolute).ok()?;
+	tracing::debug!(path = %absolute.display(), "served inspector UI asset from dev disk");
+	Some(inspector_ui_response(candidate, bytes))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn inspector_ui_response(path: &str, body: Vec<u8>) -> HttpResponse {
+	let mut headers = HashMap::new();
+	headers.insert(
+		http::header::CONTENT_TYPE.to_string(),
+		inspector_ui_mime(path).to_owned(),
+	);
+	headers.insert(
+		http::header::CACHE_CONTROL.to_string(),
+		"no-cache".to_owned(),
+	);
+	HttpResponse {
+		status: StatusCode::OK.as_u16(),
+		headers,
+		body: Some(body),
+		body_stream: None,
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn inspector_ui_mime(path: &str) -> &'static str {
+	match path.rsplit('.').next().unwrap_or("") {
+		"html" => "text/html; charset=utf-8",
+		"js" | "mjs" => "text/javascript; charset=utf-8",
+		"css" => "text/css; charset=utf-8",
+		"json" => "application/json; charset=utf-8",
+		"map" => "application/json; charset=utf-8",
+		"svg" => "image/svg+xml",
+		"png" => "image/png",
+		"jpg" | "jpeg" => "image/jpeg",
+		"gif" => "image/gif",
+		"woff" => "font/woff",
+		"woff2" => "font/woff2",
+		"wasm" => "application/wasm",
+		_ => "application/octet-stream",
+	}
 }
