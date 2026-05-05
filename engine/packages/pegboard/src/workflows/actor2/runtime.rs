@@ -304,6 +304,7 @@ pub async fn allocate(ctx: &ActivityCtx, input: &AllocateInput) -> Result<Alloca
 
 	if allocation.is_some() {
 		state.sleep_ts = None;
+		state.reschedule_ts = None;
 	}
 
 	Ok(AllocateOutput {
