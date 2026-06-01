@@ -17,7 +17,7 @@ import {
 	SmallText,
 	WithTooltip,
 } from "@/components";
-import { cloudEnv } from "@/lib/env";
+import { getRivetRunUrl } from "@/lib/env";
 import { features } from "@/lib/features";
 import { ActorIcon } from "@/components/lazy-icon";
 import { useDataProvider, useCloudNamespaceDataProvider } from "@/components/actors";
@@ -350,11 +350,7 @@ function DeploymentsSection() {
 		managedPool?.status === "ready" && managedPool?.config?.image != null;
 	const deploymentUrl =
 		isDeployed && nsData?.access?.engineNamespaceName
-			? (() => {
-					const engineNsName = nsData.access.engineNamespaceName;
-					const isProduction = cloudEnv().DEPLOYMENT_TYPE === "production";
-					return `https://${engineNsName}${isProduction ? "" : ".staging"}.rivet.run/`;
-				})()
+			? `${getRivetRunUrl(nsData.access.engineNamespaceName)}/`
 			: null;
 
 	if (isLoadingPool || !hasPool) {
